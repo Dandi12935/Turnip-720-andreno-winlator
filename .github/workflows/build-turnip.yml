@@ -55,11 +55,14 @@ jobs:
           [binaries]
           ar = '$NDK_BIN/llvm-ar'
           c = ['$NDK_BIN/aarch64-linux-android${API_LEVEL}-clang']
-          cpp = ['$NDK_BIN/aarch64-linux-android${API_LEVEL}-clang++', '-static-libstdc++']
+          cpp = ['$NDK_BIN/aarch64-linux-android${API_LEVEL}-clang++']
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '$NDK_BIN/llvm-strip'
           pkg-config = '/bin/false'
+
+          [built-in options]
+          cpp_link_args = ['-static-libstdc++']
 
           [host_machine]
           system = 'android'
