@@ -42,13 +42,6 @@ jobs:
         run: |
           git clone --depth=1 --branch "$MESA_REF" https://gitlab.freedesktop.org/mesa/mesa.git mesa
 
-      - name: Perbaikan kompatibilitas NDK
-        working-directory: mesa
-        run: |
-          sed -i 's/typedef const native_handle_t\* buffer_handle_t;/typedef void\* buffer_handle_t;/' include/android_stub/cutils/native_handle.h
-          sed -i 's/, hnd->handle/, (void \*)hnd->handle/g' src/util/u_gralloc/u_gralloc_fallback.c
-          sed -i 's/native_buffer->handle->/((const native_handle_t \*)native_buffer->handle)->/g' src/vulkan/runtime/vk_android.c
-
       - name: Buat cross file
         run: |
           cat > android-aarch64.ini <<EOF
