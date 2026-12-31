@@ -1,0 +1,129 @@
+name: Build Turnip Driver (Winlator)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Branch atau tag Mesa (contoh: main, mesa-26.2.0)"
+        required: true
+        default: "main"
+      release:
+        description: "Upload ke GitHub Releases"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: r29
+  API_LEVEL: "34"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build flex bison glslang-tools patchelf zip \
+            pkg-config python3-pip zlib1g-dev libexpat1-dev
+          pip3 install --break-system-packages meson mako pyyaml packaging
+
+      - name: Download Android NDK
+        run: |
+          curl -fsSLo ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          unzip -q ndk.zip
+          echo "NDK_BIN=$PWD/android-ndk-${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+
+      - name: Clone Mesa
+        env:
+          MESA_REF: ${{ inputs.mesa_ref }}
+        run: |
+          git clone --depth=1 --branch "$MESA_REF" https://gitlab.freedesktop.org/mesa/mesa.git mesa
+
+      - name: Perbaikan kompatibilitas NDK
+        working-directory: mesa
+        run: |
+          sed -i 's/typedef const native_handle_t\* buffer_handle_t;/typedef void\* buffer_handle_t;/' include/android_stub/cutils/native_handle.h
+          sed -i 's/, hnd->handle/, (void \*)hnd->handle/g' src/util/u_gralloc/u_gralloc_fallback.c
+          sed -i 's/native_buffer->handle->/((const native_handle_t \*)native_buffer->handle)->/g' src/vulkan/runtime/vk_android.c
+
+      - name: Buat cross file
+        run: |
+          cat > android-aarch64.ini <<EOF
+          [binaries]
+          ar = '$NDK_BIN/llvm-ar'
+          c = ['$NDK_BIN/aarch64-linux-android${API_LEVEL}-clang']
+          cpp = ['$NDK_BIN/aarch64-linux-android${API_LEVEL}-clang++', '-static-libstdc++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$NDK_BIN/llvm-strip'
+          pkg-config = '/bin/false'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+
+      - name: Build Turnip
+        working-directory: mesa
+        run: |
+          meson setup build \
+            --cross-file ../android-aarch64.ini \
+            --buildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=${API_LEVEL} \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Degl=disabled \
+            -Dstrip=true
+          ninja -C build
+
+      - name: Packaging
+        run: |
+          mkdir pkg
+          cp mesa/build/src/freedreno/vulkan/libvulkan_freedreno.so pkg/
+          patchelf --set-soname vulkan.adreno.so pkg/libvulkan_freedreno.so
+
+          VERSION=$(cat mesa/VERSION)
+          COMMIT=$(git -C mesa rev-parse --short HEAD)
+          NAME="Turnip-${VERSION}-${COMMIT}"
+
+          cat > pkg/meta.json <<EOF
+          {
+            "schemaVersion": 1,
+            "name": "$NAME",
+            "description": "Mesa Turnip untuk Adreno (KGSL)",
+            "author": "${{ github.repository_owner }}",
+            "packageVersion": "1",
+            "vendor": "Mesa",
+            "driverVersion": "$VERSION",
+            "minApi": 28,
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          EOF
+
+          (cd pkg && zip -9 "../$NAME.zip" libvulkan_freedreno.so meta.json)
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.zip
+
+      - name: Buat release
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${NAME}-${GITHUB_RUN_NUMBER}" "${NAME}.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$NAME" \
+            --notes "Build otomatis Turnip dari Mesa."
